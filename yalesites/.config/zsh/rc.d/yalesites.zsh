@@ -6,31 +6,39 @@
 # YaleSites is a work environment — macOS only
 [[ "$OS_TYPE" != "darwin" ]] && return
 
-# Lando
-alias l="lando"
-alias lcr="l drush cr"
-alias lrs="l restart"
-alias lrb="l rebuild -y"
-alias ldr='l drush'
-alias recompose="rm composer.lock; lando composer update"
-alias vlando="v .lando.local.yml"
+# Tool-specific aliases and functions (l, lcr, dbget, ...) live in yalesites-ddev.zsh
 alias cyp="c yalesites-project"
 
 # Get the login url copied to the clipboard
 # If a parameter is given it's assumed it is a terminus remote command to run
 # the same login retrieval on.
+# --user <name> logs in as that user instead of uid 1.
 function llogin() {
   local url
   local copy
   local args
+  local uli_opts
 
   copy=false
   args=()
+  uli_opts=()
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --copy)
         copy=true
+        shift
+        ;;
+      --user)
+        if [[ -z "$2" ]]; then
+          echo "--user needs a username"
+          return 1
+        fi
+        uli_opts=(--name="$2")
+        shift 2
+        ;;
+      --user=*)
+        uli_opts=(--name="${1#--user=}")
         shift
         ;;
       *)
@@ -41,17 +49,16 @@ function llogin() {
   done
 
   if [ ${#args[@]} -eq 0 ]; then
-    url=$(l drush uli)
+    url=$(l drush uli "${uli_opts[@]}")
   else
-    url=$(terminus drush $args[@] -- user:login)
+    url=$(terminus drush "${args[@]}" -- user:login "${uli_opts[@]}")
   fi
 
   if [ -z "$url" ]; then
     echo "Failed to get login url"
-    return
+    return 1
   fi
 
-  # if the last argument is --copy, then copy the url to the clipboard
   if [ $copy != false ]; then
     echo "$url" | clipboard_copy
     echo "login copied to clipboard"
@@ -72,15 +79,6 @@ function watchdog() {
     echo "Executing watchdog remotely"
     terminus drush "$@" -- watchdog:tail --extended
   fi
-}
-
-# Open the current local site
-function ysopen() {
-  local rootPath=$(git rev-parse --show-toplevel)
-  local landoFile="$rootPath/.lando.local.yml"
-  local siteName=$(cat $landoFile | grep name: | cut -d':' -f2- | awk '{$1=$1};1')
-
-  open_file "https://$siteName.lndo.site"
 }
 
 # update all three repos
@@ -184,20 +182,6 @@ siteid() {
   echo "$site_id"
 }
 
-# Replace the name of the site referenced to the directory name
-replace_name_with_folder() {
-  local folder_name=$(basename $(pwd))
-  local file_name='.lando.local.yml'
-
-  if [ ! -f "$file_name" ]; then
-    cp .lando.local.example.yml $file_name
-  fi
-
-  sed -i '' "s/name: .*/name: $folder_name/" $file_name
-  # Replace DRUSH_OPTIONS_URI with the folder name
-  sed -i '' "s/DRUSH_OPTIONS_URI: .*/DRUSH_OPTIONS_URI: \"https:\/\/$folder_name.lndo.site\/\"/" $file_name
-}
-
 # Since I always confim followed by cache clear
 confim() {
   npm run confim && lcr
@@ -208,80 +192,8 @@ confex() {
   npm run confex
 }
 
-# NOTE: the following are made due to the NPM defaults being dev
-# This allows me to pull any db/files I wish
-# Get the database and files together from a multidev
-dbandfiles() {
-  local multidev="${1:-dev}"
-  l pull --code=none --database="$multidev" --files="$multidev"
-  lcr
-}
-
-# Get only the database from a multidev
-dbget() {
-  local multidev="${1:-dev}"
-  l pull --code=none --database="$multidev" --files=none
-  # NOTE: no CAS cert override here -- confim's config:import reverts it anyway
-  # (cas.settings is tracked in config/sync). Run fixcas after confim if needed.
-  l drush config:set ai_engine_embedding.settings enable 0 -y
-  lcr
-}
-
 fixcas() {
   l drush config:set cas.settings server.cert NULL -y
-}
-
-# Get only the files form a multidev
-filesget() {
-  local multidev="${1:-dev}"
-  l pull --code=none --database=none --files="$multidev"
-  lcr
-}
-
-# Recover from a corrupted local MariaDB volume. Symptom: lando fails to start
-# the database with an InnoDB crash-recovery error, e.g. "Missing FILE_CREATE...
-# before FILE_CHECKPOINT", "Plugin 'InnoDB' init function returned error", or
-# "Data structure corruption" -- caused by an unclean container shutdown.
-#
-# Wipes the Lando app + DB volume (lando destroy), recreates it, then re-pulls
-# and deploys the database from Pantheon. The local DB is disposable, so this is
-# the fast, reliable fix. Host-side code, files, and -- if gyst was run -- the
-# cross-repo clones/symlinks/npm-links all live on the bind mount and are NOT
-# touched by lando destroy. We deliberately avoid composer update / atomic
-# npm install (i.e. npm run build) so the gyst setup is preserved.
-#
-# Run from the yalesites-project root. Usage: ys-reset-db [multidev]  (default: dev)
-ys-reset-db() {
-  local multidev="${1:-dev}"
-
-  if [ ! -f .lando.local.yml ]; then
-    echo "Run this from the yalesites-project root (no .lando.local.yml here)."
-    return 1
-  fi
-
-  # The root-level 'atomic' symlink only exists if gyst was run here; only then
-  # is the gyst-preservation note relevant.
-  local gyst_note=""
-  [ -L atomic ] && gyst_note=" Your gyst cross-repo clones/symlinks/links are NOT affected."
-
-  echo "This DESTROYS the local Lando app + database volume, then re-pulls and"
-  echo "deploys the '$multidev' database from Pantheon. Code and files are NOT"
-  echo "affected.${gyst_note}"
-  echo -n "Continue? [y/N] "
-  read -r reply
-  [[ "$reply" =~ ^[Yy]$ ]] || { echo "Aborted."; return 1; }
-
-  l destroy -y || return 1
-  l start      || return 1
-  l pull --code=none --database="$multidev" --files=none || return 1
-
-  # npm run confim == drush deploy (updatedb + config import + cr + deploy hooks).
-  confim || return 1
-
-  # Local-only overrides, applied AFTER confim so its config import doesn't revert them.
-  fixcas
-  l drush config:set ai_engine_embedding.settings enable 0 -y
-  lcr
 }
 
 # Symlink each sub-repo's CLAUDE.md from a common canonical source so every
@@ -338,11 +250,6 @@ ys-link-claude-md() {
   echo "Linked $linked CLAUDE.md file(s)."
 }
 
-# Rebuild the lando site--useful when you change .lando.local.yml
-rebuild() {
-  l rebuild -y
-}
-
 # Keep up to date
 gfetchpull() {
   g fetch --all
@@ -368,42 +275,11 @@ ctags-php() {
 
 export DEBUG_COLORS=0
 
-# Find the port that changes each time it's rebuilt for lando instances
-dbport() {
-  lando info --format json | jq '.[] | select(.service == "database").external_connection.port' | sed 's/[^0-9]//g' | clipboard_copy
-  echo "Database port copied to clipboard"
-}
-
 local-setup() {
   replace_name_with_folder
   npm run setup
   gyst
   ys-link-claude-md
-}
-
-rmys() {
-  local dirname
-
-  if [ -f composer.json ]; then
-    dirname=$(pwd)
-  else
-    dirname=$1
-  fi
-
-  # exit if dirname is not a valid directory
-  if [ ! -d "$dirname" ]; then
-    echo "Invalid directory: $dirname"
-    return
-  fi
-
-  cd "$dirname"
-  l destroy -y
-  cd ..
-  rm -rfI "$dirname"
-}
-
-running-yalesites() {
-  docker ps --format '{{.Names}}' | grep appserver | awk -F'_' '{print $1}' | sort -u
 }
 
 gtodo() {
@@ -486,7 +362,7 @@ disable-ai-embedding() {
 #
 # Usage:
 #   clone-multidev <site>.<env> <new-multidev> [--yes]
-#   clone-multidev <env> <new-multidev>          # site read from ./.lando.local.yml
+#   clone-multidev <env> <new-multidev>          # site read from .ddev/config*.yaml
 #
 # Examples:
 #   clone-multidev ys-sustainability-yale-edu.development tagmgmt
@@ -498,7 +374,7 @@ clone-multidev() {
 
   if [[ "$1" == "-h" || "$1" == "--help" ]]; then
     echo "Usage: clone-multidev <site>.<env> <new-multidev> [--yes]"
-    echo "       clone-multidev <env> <new-multidev>   # site from ./.lando.local.yml"
+    echo "       clone-multidev <env> <new-multidev>   # site from .ddev/config*.yaml"
     echo ""
     echo "Creates <new-multidev> as a clone of <env>, copying its database and files."
     echo "Refuses if <new-multidev> already exists."
@@ -523,14 +399,16 @@ clone-multidev() {
     env="${source#*.}"
   else
     env="$source"
-    if [[ ! -f .lando.local.yml ]]; then
-      echo "No site given and no .lando.local.yml in $PWD." >&2
+    if [[ ! -f .ddev/config.yaml ]]; then
+      echo "No site given and no .ddev/config.yaml in $PWD." >&2
       echo "Either cd into a checkout, or use: clone-multidev <site>.<env> <new-multidev>" >&2
       return 1
     fi
-    site=$(awk '/^[[:space:]]*site:/{print $2; exit}' .lando.local.yml)
+    # config.local.yaml overrides config.yaml; accept the deprecated names too.
+    site=$(grep -h -E '^[[:space:]]*-[[:space:]]*(DDEV_)?PANTHEON_SITE=' .ddev/config.local.yaml .ddev/config.yaml 2>/dev/null \
+      | head -1 | sed -E 's/.*PANTHEON_SITE=//')
     if [[ -z "$site" ]]; then
-      echo "Could not read 'site:' from $PWD/.lando.local.yml." >&2
+      echo "Could not read PANTHEON_SITE from $PWD/.ddev/config*.yaml." >&2
       return 1
     fi
   fi

@@ -33,7 +33,9 @@ export GPG_TTY=$(tty)
 # Docker configuration
 # =============================================================================
 
-export DOCKER_DEFAULT_PLATFORM=linux/amd64
+# Not set: forcing linux/amd64 breaks DDEV, whose images are arm64 on Apple
+# Silicon ("does not provide the specified platform"). It was a Lando-era
+# workaround; set it per command if an amd64-only image needs it.
 
 # =============================================================================
 # Cross-platform PATH additions
