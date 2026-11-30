@@ -117,8 +117,33 @@ dbandfiles() {
 
 # Database only. No CAS cert override here: confim's config:import reverts it
 # (cas.settings is tracked in config/sync). Run fixcas after confim if needed.
+# Usage:
+#   dbget [multidev]            fresh dump from Pantheon (default, slowest)
+#   dbget -b [multidev]         Pantheon's latest existing backup (faster)
+#   dbget -l [file.sql.gz]      re-import a local dump, no download. Default
+#                               file: .ddev/.downloads/db.sql.gz (the last pull)
 dbget() {
-  _ys_pull "${1:-dev}" --skip-files || return 1
+  case "$1" in
+    -b|--backup)
+      shift
+      ddev pull pantheon -y --skip-files \
+        --environment="DDEV_PANTHEON_ENVIRONMENT=${1:-dev},DDEV_USE_PANTHEON_BACKUP=true" || return 1
+      ;;
+    -l|--local)
+      shift
+      local file="${1:-$(git rev-parse --show-toplevel 2>/dev/null)/.ddev/.downloads/db.sql.gz}"
+      [ -f "$file" ] || { echo "dbget: no dump at $file" >&2; return 1; }
+      echo "Importing $file ($(date -r "$file" '+%Y-%m-%d %H:%M'))"
+      ddev import-db --file="$file" || return 1
+      ;;
+    -*)
+      echo "Usage: dbget [-b|--backup] [multidev] | dbget -l|--local [file]" >&2
+      return 1
+      ;;
+    *)
+      _ys_pull "${1:-dev}" --skip-files || return 1
+      ;;
+  esac
   l drush config:set ai_engine_embedding.settings enable 0 -y
   lcr
 }
